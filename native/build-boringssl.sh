@@ -34,11 +34,19 @@ SRC="$HERE/boringssl"
 
 OUT="$HERE/boringssl-build/$TARGET"
 
-# Building this six or more times per release is slow and it never changes for
-# a pinned submodule, so a completed build is reused as-is.
+# Building this six or more times per release is slow, so a completed build is
+# reused -- but only if it was built from the currently pinned submodule
+# commit. Without this check, `git submodule update` (e.g. a TLS security
+# fix) would silently keep shipping the old code.
+PINNED_COMMIT="$(git -C "$HERE/.." ls-tree HEAD native/boringssl 2>/dev/null | awk '{print $3}')"
+STAMP_FILE="$OUT/.pinned-commit"
 if [[ -f "$OUT/lib/libssl.a" && -f "$OUT/lib/libcrypto.a" ]]; then
-  echo "[boringssl] $TARGET already built at $OUT"
-  exit 0
+  if [[ -z "$PINNED_COMMIT" || "$(cat "$STAMP_FILE" 2>/dev/null || true)" == "$PINNED_COMMIT" ]]; then
+    echo "[boringssl] $TARGET already built at $OUT"
+    exit 0
+  fi
+  echo "[boringssl] pinned commit changed: $(cat "$STAMP_FILE" 2>/dev/null || echo none) -> $PINNED_COMMIT; rebuilding $TARGET"
+  rm -rf "$OUT"
 fi
 
 JOBS="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
@@ -165,6 +173,10 @@ esac
 [[ -f "$OUT/lib/libssl.a" && -f "$OUT/lib/libcrypto.a" ]] || {
   echo "[boringssl] build produced no static libraries in $OUT/lib"; exit 1;
 }
+
+# Remember which submodule commit this build came from (see the reuse check
+# at the top).
+[[ -n "$PINNED_COMMIT" ]] && echo "$PINNED_COMMIT" > "$STAMP_FILE"
 
 echo "[boringssl] built $TARGET -> $OUT"
 ls -la "$OUT/lib/"*.a

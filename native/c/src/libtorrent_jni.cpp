@@ -12,24 +12,93 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <vector>
 
 #include "libtorrent_c.h"
 
 namespace {
 
+/* The shim hands us arbitrary byte strings from the network (torrent names,
+ * paths, tracker messages, ...), which are not guaranteed to be valid UTF-8,
+ * while NewStringUTF requires valid *modified* UTF-8 and treats its input as
+ * NUL-terminated. Feeding it anything else is undefined behavior (ART aborts
+ * under CheckJNI), and an embedded NUL would silently truncate the string.
+ * Re-encode into valid modified UTF-8: invalid sequences become U+FFFD and
+ * astral code points become surrogate pairs. (Embedded NULs cannot occur in
+ * the input -- it is NUL-terminated.) */
+std::string to_modified_utf8(const char* s)
+{
+    std::string out;
+    const unsigned char* p = reinterpret_cast<const unsigned char*>(s);
+    while (*p != 0) {
+        unsigned char b0 = p[0];
+        uint32_t cp = 0;
+        int len = 0;
+        if (b0 < 0x80) { cp = b0; len = 1; }
+        else if (b0 >= 0xC2 && b0 <= 0xDF && (p[1] & 0xC0) == 0x80) {
+            cp = ((b0 & 0x1F) << 6) | (p[1] & 0x3F); len = 2;
+        }
+        else if (b0 >= 0xE0 && b0 <= 0xEF) {
+            unsigned char lo = (b0 == 0xE0) ? 0xA0 : 0x80;
+            unsigned char hi = (b0 == 0xED) ? 0x9F : 0xBF; /* reject surrogates */
+            if (p[1] >= lo && p[1] <= hi && (p[2] & 0xC0) == 0x80) {
+                cp = ((b0 & 0x0F) << 12) | ((p[1] & 0x3F) << 6) | (p[2] & 0x3F);
+                len = 3;
+            }
+        }
+        else if (b0 >= 0xF0 && b0 <= 0xF4) {
+            unsigned char lo = (b0 == 0xF0) ? 0x90 : 0x80;
+            unsigned char hi = (b0 == 0xF4) ? 0x8F : 0xBF; /* cap at U+10FFFF */
+            if (p[1] >= lo && p[1] <= hi && (p[2] & 0xC0) == 0x80
+                && (p[3] & 0xC0) == 0x80) {
+                cp = ((b0 & 0x07) << 18) | ((p[1] & 0x3F) << 12)
+                   | ((p[2] & 0x3F) << 6) | (p[3] & 0x3F);
+                len = 4;
+            }
+        }
+        if (len == 0) {
+            /* Invalid UTF-8: emit U+FFFD and resync one byte ahead. */
+            out += "\xEF\xBF\xBD";
+            ++p;
+            continue;
+        }
+        if (cp < 0x10000) {
+            /* BMP: valid UTF-8 is valid modified UTF-8 (NUL excluded above). */
+            out.append(reinterpret_cast<const char*>(p), len);
+        }
+        else {
+            /* Astral: modified UTF-8 wants a CESU-8 surrogate pair. */
+            cp -= 0x10000;
+            uint16_t hi_s = 0xD800 + (cp >> 10);
+            uint16_t lo_s = 0xDC00 + (cp & 0x3FF);
+            char enc[6] = {
+                static_cast<char>(0xE0 | (hi_s >> 12)),
+                static_cast<char>(0x80 | ((hi_s >> 6) & 0x3F)),
+                static_cast<char>(0x80 | (hi_s & 0x3F)),
+                static_cast<char>(0xE0 | (lo_s >> 12)),
+                static_cast<char>(0x80 | ((lo_s >> 6) & 0x3F)),
+                static_cast<char>(0x80 | (lo_s & 0x3F)),
+            };
+            out.append(enc, 6);
+        }
+        p += len;
+    }
+    return out;
+}
+
 /* Wraps an owned char* from the shim as a jstring and releases it. */
 jstring take_string(JNIEnv* env, char* s)
 {
     if (s == nullptr) return nullptr;
-    jstring out = env->NewStringUTF(s);
+    jstring out = env->NewStringUTF(to_modified_utf8(s).c_str());
     lt_free_string(s);
     return out;
 }
 
 jstring borrow_string(JNIEnv* env, const char* s)
 {
-    return s == nullptr ? nullptr : env->NewStringUTF(s);
+    return s == nullptr ? nullptr : env->NewStringUTF(to_modified_utf8(s).c_str());
 }
 
 /* Wraps an owned uint8_t* from the shim as a jbyteArray and releases it. */
@@ -60,21 +129,60 @@ jlongArray to_long_array(JNIEnv* env, const int64_t* data, int len)
     return out;
 }
 
-/* Borrows a Java string as UTF-8 for the duration of one call. */
+/* Borrows a Java string as UTF-8 for the duration of one call.
+ *
+ * GetStringUTFChars would give *modified* UTF-8 (CESU-8): astral characters
+ * as surrogate pairs and NUL as 0xC0 0x80, which libtorrent would store
+ * verbatim as paths/URLs. Decode the UTF-16 chars ourselves instead, so what
+ * reaches the shim is real UTF-8. Unpaired surrogates become U+FFFD. */
 class ScopedUtf {
 public:
-    ScopedUtf(JNIEnv* env, jstring s) : m_env(env), m_str(s), m_chars(nullptr)
+    ScopedUtf(JNIEnv* env, jstring s) : m_valid(false)
     {
-        if (s != nullptr) m_chars = env->GetStringUTFChars(s, nullptr);
+        if (s != nullptr) {
+            const jchar* u16 = env->GetStringChars(s, nullptr);
+            if (u16 != nullptr) {
+                const jsize n = env->GetStringLength(s);
+                for (jsize i = 0; i < n; ++i) {
+                    uint32_t cp = u16[i];
+                    if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < n
+                        && u16[i + 1] >= 0xDC00 && u16[i + 1] <= 0xDFFF) {
+                        cp = 0x10000 + ((cp - 0xD800) << 10) + (u16[++i] - 0xDC00);
+                    }
+                    else if (cp >= 0xD800 && cp <= 0xDFFF) {
+                        cp = 0xFFFD; /* unpaired surrogate */
+                    }
+                    if (cp < 0x80) {
+                        m_utf8.push_back(static_cast<char>(cp));
+                    }
+                    else if (cp < 0x800) {
+                        m_utf8.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+                        m_utf8.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+                    }
+                    else if (cp < 0x10000) {
+                        m_utf8.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+                        m_utf8.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+                        m_utf8.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+                    }
+                    else {
+                        m_utf8.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+                        m_utf8.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+                        m_utf8.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+                        m_utf8.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+                    }
+                }
+                env->ReleaseStringChars(s, u16);
+                m_utf8.push_back('\0');
+                m_valid = true;
+            }
+        }
     }
-    ~ScopedUtf() { if (m_chars != nullptr) m_env->ReleaseStringUTFChars(m_str, m_chars); }
     ScopedUtf(ScopedUtf const&) = delete;
     ScopedUtf& operator=(ScopedUtf const&) = delete;
-    const char* get() const { return m_chars; }
+    const char* get() const { return m_valid ? m_utf8.data() : nullptr; }
 private:
-    JNIEnv* m_env;
-    jstring m_str;
-    const char* m_chars;
+    std::vector<char> m_utf8;
+    bool m_valid;
 };
 
 /* Borrows a Java byte[] for the duration of one call. */

@@ -26,6 +26,12 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      # Cache keys must change when a submodule is bumped: .gitmodules only
+      # holds URLs, while the pinned commits live in the gitlinks.
+      - name: Submodule pins
+        id: pins
+        run: echo "stamp=$(git ls-tree HEAD native/libtorrent native/boringssl | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
       # The Boost headers are ~180MB extracted and never change for a given
       # version, so caching them saves several minutes per run.
       - name: Cache Boost headers
@@ -40,7 +46,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: native/boringssl-build
-          key: boringssl-linux-${{ hashFiles('native/build-boringssl.sh', '.gitmodules') }}
+          key: boringssl-linux-${{ hashFiles('native/build-boringssl.sh') }}-${{ steps.pins.outputs.stamp }}
 
       # libtorrent takes a few minutes to compile and only changes when the
       # submodule or the shim does.
@@ -51,7 +57,7 @@ jobs:
             native/build_linux
             native/build_linuxKonan
             native/build_android_*
-          key: native-linux-${{ hashFiles('native/c/**', 'native/CMakeLists.txt', 'native/**/*.sh', '.gitmodules') }}
+          key: native-linux-${{ hashFiles('native/c/**', 'native/CMakeLists.txt', 'native/cmake/**', 'native/**/*.sh') }}-${{ steps.pins.outputs.stamp }}
 
       - name: Check generated bindings are current
         # The binding layer is generated; a hand edit to one side would
@@ -90,6 +96,11 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      # See the Linux job: cache keys must track the pinned submodule commits.
+      - name: Submodule pins
+        id: pins
+        run: echo "stamp=$(git ls-tree HEAD native/libtorrent native/boringssl | shasum -a 256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
       - name: Cache Boost headers
         uses: actions/cache@v4
         with:
@@ -100,7 +111,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: native/boringssl-build
-          key: boringssl-macos-${{ hashFiles('native/build-boringssl.sh', '.gitmodules') }}
+          key: boringssl-macos-${{ hashFiles('native/build-boringssl.sh') }}-${{ steps.pins.outputs.stamp }}
 
       - name: Cache native build
         uses: actions/cache@v4
@@ -110,7 +121,7 @@ jobs:
             native/build_ios
             native/build_iosSimulatorArm64
             native/build_iosX64
-          key: native-macos-${{ hashFiles('native/c/**', 'native/CMakeLists.txt', 'native/**/*.sh', '.gitmodules') }}
+          key: native-macos-${{ hashFiles('native/c/**', 'native/CMakeLists.txt', 'native/cmake/**', 'native/**/*.sh') }}-${{ steps.pins.outputs.stamp }}
 
       # This is what actually verifies the iOS path: the slices cannot be built
       # anywhere but macOS, so a Linux-only CI would never exercise them.

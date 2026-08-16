@@ -285,8 +285,10 @@ public class Session private constructor(ptr: Long) : AutoCloseable {
         /**
          * Starts a session from state saved by [saveState].
          *
-         * @param overrides settings applied on top of the restored state; the
-         *   session takes ownership.
+         * @param overrides when given, its settings pack **replaces** the
+         *   settings persisted in [state] wholesale — settings packs carry no
+         *   record of which values were explicitly set, so a partial overlay
+         *   is not possible. The session takes ownership.
          * @throws LibtorrentException if [state] is malformed.
          */
         public fun restore(state: ByteArray, overrides: SessionSettings? = null): Session {

@@ -667,7 +667,7 @@ public sealed class Alert(internal val c: Common) {
                 K_FILE_COMPLETED -> FileCompleted(c)
                 K_FILE_ERROR -> FileError(c)
                 K_PIECE_FINISHED -> PieceFinished(c)
-                K_READ_PIECE -> ReadPiece(c, Native.alertPieceData(ptr))
+                K_READ_PIECE -> ReadPiece(c, if (c.errorCode != 0) null else Native.alertPieceData(ptr))
                 K_HASH_FAILED -> HashFailed(c)
                 K_BLOCK_FINISHED -> BlockFinished(c)
                 K_BLOCK_DOWNLOADING -> BlockDownloading(c)

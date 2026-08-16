@@ -179,7 +179,9 @@ LT_API char* lt_settings_get_str(const lt_settings* s, int setting);
 /* `settings` may be NULL for libtorrent's defaults. */
 LT_API lt_session* lt_session_create(const lt_settings* settings);
 /* Restores a session from lt_session_save_state() output. `overrides` may be
- * NULL; when given, its values are applied on top of the restored state. */
+ * NULL; when given, its settings pack *replaces* the persisted one wholesale
+ * (a settings pack carries no record of which values were explicitly set, so
+ * a partial overlay is not possible). */
 LT_API lt_session* lt_session_create_from_state(const uint8_t* data, size_t len,
                                                 const lt_settings* overrides);
 LT_API void        lt_session_destroy(lt_session* s);

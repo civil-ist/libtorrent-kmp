@@ -328,7 +328,9 @@ lt_session* lt_session_create_from_state(const uint8_t* data, size_t len,
         lt::span<char const> buf(reinterpret_cast<char const*>(data), static_cast<long>(len));
         lt::session_params params = lt::read_session_params(buf);
         if (overrides != nullptr) {
-            // Caller-supplied values win over whatever was persisted.
+            // Caller-supplied pack replaces the persisted one wholesale; a
+            // settings pack carries no record of explicitly-set values, so a
+            // partial overlay is not possible.
             params.settings = overrides->pack;
         }
         auto out = std::unique_ptr<lt_session>(new lt_session());

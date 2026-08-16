@@ -140,8 +140,12 @@ public class SessionSettings private constructor(ptr: Long) : AutoCloseable {
         get() = getBool("enable_natpmp")
         set(value) = setBool("enable_natpmp", value)
 
-    /** How often, in seconds, libtorrent re-announces to trackers. */
-    public var announceInterval: Int
+    /**
+     * Seconds a tracker connection waits, after sending a request, before it
+     * considers the tracker to have timed out. (libtorrent has no
+     * announce-interval setting; the tracker dictates that.)
+     */
+    public var trackerCompletionTimeout: Int
         get() = getInt("tracker_completion_timeout")
         set(value) = setInt("tracker_completion_timeout", value)
 

@@ -32,21 +32,19 @@ public class InfoHash internal constructor(
     /** Lower-case hex of [v2], or `null`. */
     public fun v2Hex(): String? = v2?.toHex()
 
+    // Equality and hashing both key off `best` (v2 when present, else v1),
+    // matching libtorrent's `get_best()`. Keying off either-matching-component
+    // instead would make equality non-transitive (a hybrid hash would equal
+    // both its v1-only and v2-only forms, which differ from each other) and
+    // inconsistent with hashCode, silently breaking hash collections.
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is InfoHash) return false
-        // Torrents are the same when either component matches: a hybrid torrent
-        // and its v1-only form refer to the same content.
-        if (v1 != null && other.v1 != null) return v1.contentEquals(other.v1)
-        if (v2 != null && other.v2 != null) return v2.contentEquals(other.v2)
-        return false
+        return best.contentEquals(other.best)
     }
 
     override fun hashCode(): Int {
-        // Must agree with equals() for hybrid/v1 pairs, so key off v1 when there
-        // is one and fall back to v2 only for v2-only torrents.
-        val basis = v1 ?: v2!!
-        return basis.take(4).fold(0) { acc, b -> acc * 31 + b }
+        return best.take(4).fold(0) { acc, b -> acc * 31 + b }
     }
 
     public companion object {

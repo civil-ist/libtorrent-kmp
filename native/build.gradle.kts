@@ -12,6 +12,27 @@ import org.gradle.internal.os.OperatingSystem
 val currentOs: OperatingSystem = OperatingSystem.current()
 val bash = "bash"
 
+/**
+ * The pinned libtorrent/BoringSSL submodule commits, e.g.
+ * "160000 commit <sha1>\tnative/libtorrent\n...". Added as an input to every
+ * native build task so that `git submodule update` invalidates them --
+ * otherwise Gradle's up-to-date check would keep shipping binaries built from
+ * the old commit. `providers.exec` keeps this configuration-cache compatible;
+ * the pins are re-read when the cache is validated. Outside a git checkout the
+ * command fails and a constant is used.
+ */
+val submodulePinsExec = providers.exec {
+    commandLine("git", "ls-tree", "HEAD", "native/libtorrent", "native/boringssl")
+    workingDir(rootProject.projectDir)
+    isIgnoreExitValue = true
+}
+val submodulePins: String by lazy {
+    if (submodulePinsExec.result.get().exitValue == 0)
+        submodulePinsExec.standardOutput.asText.get().trim()
+    else
+        "unknown"
+}
+
 /** ABIs shipped in the Android AAR. */
 val androidAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
 
@@ -75,6 +96,7 @@ val buildHost by tasks.registering(Exec::class) {
         projectDir.resolve("CMakeLists.txt"),
     )
     inputs.dir(projectDir.resolve("c"))
+    inputs.property("submodulePins", submodulePins)
     outputs.dir(projectDir.resolve("build/$hostTarget"))
 
     workingDir = projectDir
@@ -112,6 +134,7 @@ val buildLinuxKonan by tasks.registering(Exec::class) {
         projectDir.resolve("cmake/konan-linux-x64.toolchain.cmake"),
     )
     inputs.dir(projectDir.resolve("c"))
+    inputs.property("submodulePins", submodulePins)
     outputs.dir(projectDir.resolve("build/linuxKonan"))
 
     workingDir = projectDir
@@ -136,6 +159,7 @@ androidAbis.forEach { abi ->
             projectDir.resolve("CMakeLists.txt"),
         )
         inputs.dir(projectDir.resolve("c"))
+        inputs.property("submodulePins", submodulePins)
         outputs.dir(projectDir.resolve("build/android-$abi"))
 
         val ndk = findNdk()
@@ -178,6 +202,7 @@ iosVariants.forEach { variant ->
             projectDir.resolve("CMakeLists.txt"),
         )
         inputs.dir(projectDir.resolve("c"))
+        inputs.property("submodulePins", submodulePins)
         outputs.dir(projectDir.resolve("build/$variant"))
 
         val isMacHost = currentOs.isMacOsX
