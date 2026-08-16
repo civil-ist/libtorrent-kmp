@@ -67,8 +67,17 @@ kotlin {
             // cinterop resolves a relative libraryPath against its own working
             // directory, so hand it the absolute location instead.
             extraOpts("-libraryPath", nativeDir.dir("build/$libDir").asFile.absolutePath)
+
+            val archive = nativeDir.file("build/$libDir/libtorrent_kmp.a")
             tasks.named(interopProcessingTaskName) {
                 dependsOn(":native:$buildTask")
+                // cinterop copies the static library into the .klib, so the
+                // archive is a real input. Without this the task stays
+                // up-to-date after a native rebuild and the klib silently keeps
+                // the previous binary.
+                inputs.file(archive)
+                    .withPropertyName("libtorrentArchive")
+                    .withPathSensitivity(PathSensitivity.NONE)
             }
         }
     }

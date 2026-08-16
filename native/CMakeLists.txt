@@ -13,11 +13,22 @@ cmake_minimum_required(VERSION 3.16.0)
 project(libtorrent_kmp CXX)
 
 option(LTKMP_BUILD_JNI "Build the JNI bridge shared library" OFF)
-option(LTKMP_USE_OPENSSL "Link against OpenSSL (enables HTTPS trackers and SSL torrents)" OFF)
+option(LTKMP_USE_TLS "Link against BoringSSL (enables HTTPS trackers and SSL torrents)" ON)
+
+# Where build-boringssl.sh left the static BoringSSL for this target.
+set(LTKMP_TLS_ROOT "" CACHE PATH "Prefix of the BoringSSL built for this target")
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+# One section per function throughout, so --gc-sections at link time can drop
+# everything unreachable. Worth it because statically linking a TLS stack and
+# libtorrent pulls in far more than the shim actually calls. BoringSSL is built
+# with the same flags (see build-boringssl.sh).
+if(NOT MSVC)
+	add_compile_options(-ffunction-sections -fdata-sections)
+endif()
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 	set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
@@ -54,13 +65,55 @@ set(encryption ON CACHE BOOL "" FORCE)
 set(exceptions ON CACHE BOOL "" FORCE)
 set(deprecated-functions OFF CACHE BOOL "" FORCE)
 
-if(NOT LTKMP_USE_OPENSSL)
-	# Stop libtorrent's CMake from picking up a host OpenSSL that we cannot
-	# guarantee on Android/iOS. libtorrent falls back to its built-in SHA-1 and
-	# RC4 implementations; HTTPS trackers and SSL torrents are unavailable.
+# ---------------------------------------------------------------------------
+# TLS (BoringSSL)
+# ---------------------------------------------------------------------------
+# Built from source per target by build-boringssl.sh, never taken from the
+# host: Android and iOS have no linkable system TLS library, and using one
+# where it happens to exist would leave HTTPS trackers working on desktop and
+# silently failing on mobile.
+#
+# BoringSSL installs an OpenSSL-shaped prefix, so libtorrent's own
+# find_package(OpenSSL) resolves it unmodified.
+if(LTKMP_USE_TLS)
+	if(NOT LTKMP_TLS_ROOT AND DEFINED ENV{LTKMP_TLS_ROOT})
+		set(LTKMP_TLS_ROOT $ENV{LTKMP_TLS_ROOT})
+	endif()
+
+	if(NOT LTKMP_TLS_ROOT)
+		message(FATAL_ERROR
+			"LTKMP_USE_TLS is ON but LTKMP_TLS_ROOT is not set. "
+			"Run native/build-boringssl.sh for this target first, or configure "
+			"with -DLTKMP_USE_TLS=OFF to build without TLS.")
+	endif()
+	if(NOT EXISTS "${LTKMP_TLS_ROOT}/lib/libssl.a")
+		message(FATAL_ERROR
+			"No static BoringSSL at ${LTKMP_TLS_ROOT}/lib/libssl.a. "
+			"Run native/build-boringssl.sh for this target.")
+	endif()
+
+	# Written to the cache so FindOpenSSL's find_library/find_path calls are
+	# no-ops. Left as plain variables it still consults pkg-config and can
+	# resolve the *host* OpenSSL on a desktop build -- which would silently mix
+	# two different TLS stacks.
+	set(OPENSSL_ROOT_DIR "${LTKMP_TLS_ROOT}" CACHE PATH "" FORCE)
+	set(OPENSSL_USE_STATIC_LIBS ON CACHE BOOL "" FORCE)
+	set(OPENSSL_INCLUDE_DIR "${LTKMP_TLS_ROOT}/include" CACHE PATH "" FORCE)
+	set(OPENSSL_CRYPTO_LIBRARY "${LTKMP_TLS_ROOT}/lib/libcrypto.a" CACHE FILEPATH "" FORCE)
+	set(OPENSSL_SSL_LIBRARY "${LTKMP_TLS_ROOT}/lib/libssl.a" CACHE FILEPATH "" FORCE)
+	list(APPEND CMAKE_FIND_ROOT_PATH "${LTKMP_TLS_ROOT}")
+
+	set(CMAKE_DISABLE_FIND_PACKAGE_GnuTLS ON CACHE BOOL "" FORCE)
+	set(CMAKE_DISABLE_FIND_PACKAGE_LibGcrypt ON CACHE BOOL "" FORCE)
+	message(STATUS "libtorrent-kmp: BoringSSL from ${LTKMP_TLS_ROOT}")
+else()
+	# libtorrent falls back to its built-in SHA-1; peer encryption still works
+	# (pe_crypto.cpp carries its own RC4), but HTTPS trackers, HTTPS web seeds
+	# and SSL torrents are unavailable.
 	set(CMAKE_DISABLE_FIND_PACKAGE_OpenSSL ON CACHE BOOL "" FORCE)
 	set(CMAKE_DISABLE_FIND_PACKAGE_GnuTLS ON CACHE BOOL "" FORCE)
 	set(CMAKE_DISABLE_FIND_PACKAGE_LibGcrypt ON CACHE BOOL "" FORCE)
+	message(STATUS "libtorrent-kmp: building without TLS (LTKMP_USE_TLS=OFF)")
 endif()
 
 add_subdirectory(libtorrent EXCLUDE_FROM_ALL)
@@ -126,9 +179,12 @@ if(LTKMP_BUILD_JNI)
 		)
 	endif()
 
-	# Release builds keep no debug info: unstripped, each Android ABI is ~86MB
-	# against ~5MB stripped, and all four ship in the same AAR.
+	# Release builds keep no debug info: unstripped each Android ABI runs to
+	# tens of MB, and all four ship in the same AAR. --gc-sections then drops
+	# the parts of BoringSSL and libtorrent that nothing reaches; safe because
+	# the only entry points that must survive are the JNIEXPORT ones, which are
+	# referenced from the dynamic symbol table.
 	if(ANDROID AND CMAKE_BUILD_TYPE STREQUAL "Release")
-		target_link_options(libtorrent_kmp_jni PRIVATE "-s")
+		target_link_options(libtorrent_kmp_jni PRIVATE "-s" "-Wl,--gc-sections")
 	endif()
 endif()

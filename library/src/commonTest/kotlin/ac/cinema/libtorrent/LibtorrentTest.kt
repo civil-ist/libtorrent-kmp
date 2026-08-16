@@ -32,6 +32,70 @@ class LibtorrentTest {
     }
 
     @Test
+    fun isBuiltWithTls() {
+        // BoringSSL is cross-built for every target rather than taken from the
+        // host, so this must hold identically everywhere -- a platform where it
+        // did not would fail HTTPS tracker announces at runtime instead.
+        assertTrue(
+            Libtorrent.hasSsl,
+            "expected a TLS-enabled build; HTTPS trackers and SSL torrents would be unavailable"
+        )
+    }
+
+    @Test
+    fun opensAnSslListenSocket() {
+        // The strongest offline proof that the TLS library actually works
+        // rather than merely linking: an "s" port suffix makes libtorrent build
+        // an SSL context and bind an SSL listen socket. Without a usable TLS
+        // backend the port stays 0.
+        val settings = SessionSettings.build {
+            listenInterfaces = "127.0.0.1:0,127.0.0.1:0s"
+            enableDht = false
+            enableLsd = false
+            enableUpnp = false
+            enableNatPmp = false
+            alertMask = AlertCategory.Status or AlertCategory.Error
+        }
+        Session.open(settings).use { session ->
+            val opened = pollUntil { session.sslListenPort() > 0 }
+            assertTrue(
+                opened,
+                "expected an SSL listen socket; TLS backend may be missing or non-functional"
+            )
+        }
+    }
+
+    @Test
+    fun acceptsHttpsTrackers() {
+        // A torrent whose announce URL is https:// parses and keeps that
+        // tracker. Nothing is announced here -- the tests never touch the
+        // network -- but combined with isBuiltWithTls this covers the path that
+        // silently failed when no TLS library was linked.
+        val info = TorrentInfo.fromBytes(
+            minimalTorrent(announce = "https://tracker.example.com/announce")
+        )
+        assertEquals(1, info.trackers.size)
+        assertEquals("https://tracker.example.com/announce", info.trackers[0].url)
+
+        withOfflineSession { session ->
+            AddTorrentParams.fromTorrentBytes(
+                minimalTorrent(announce = "https://tracker.example.com/announce")
+            ).use { params ->
+                params.savePath = tempDir()
+                params.flags = TorrentFlags.Paused or TorrentFlags.UploadMode
+                session.addTorrent(params).use { torrent ->
+                    assertTrue(torrent.isValid)
+                    assertEquals(
+                        "https://tracker.example.com/announce",
+                        torrent.torrentInfo?.trackers?.firstOrNull()?.url
+                    )
+                    session.removeTorrent(torrent)
+                }
+            }
+        }
+    }
+
+    @Test
     fun parsesMagnetUri() {
         val hash = Libtorrent.parseMagnetUri(magnet)
         assertEquals(magnetHashHex, hash.v1Hex())
@@ -443,7 +507,7 @@ class LibtorrentTest {
      * Avoids checking a binary fixture into the repository and keeps the test
      * independent of any external file.
      */
-    private fun minimalTorrent(): ByteArray {
+    private fun minimalTorrent(announce: String = "http://tracker.example.com/announce"): ByteArray {
         val out = mutableListOf<Byte>()
         fun raw(s: String) = s.encodeToByteArray().forEach { out.add(it) }
         fun str(s: String) {
@@ -453,7 +517,7 @@ class LibtorrentTest {
         }
 
         raw("d")
-        str("announce"); str("http://tracker.example.com/announce")
+        str("announce"); str(announce)
         str("info")
         raw("d")
         str("length"); raw("i1024e")

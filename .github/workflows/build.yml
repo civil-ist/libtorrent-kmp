@@ -34,6 +34,14 @@ jobs:
           path: native/deps
           key: boost-${{ hashFiles('native/fetch-boost.sh') }}
 
+      # BoringSSL is cross-built six times on this host and never changes for a
+      # pinned submodule, so it dominates a cold build.
+      - name: Cache BoringSSL builds
+        uses: actions/cache@v4
+        with:
+          path: native/boringssl-build
+          key: boringssl-linux-${{ hashFiles('native/build-boringssl.sh', '.gitmodules') }}
+
       # libtorrent takes a few minutes to compile and only changes when the
       # submodule or the shim does.
       - name: Cache native build
@@ -50,7 +58,12 @@ jobs:
         # otherwise slip through unnoticed.
         run: |
           python3 tools/gen_bindings.py
-          git diff --exit-code -- native/c/src/libtorrent_jni.cpp library/src
+          git diff --exit-code -- \
+            native/c/src/libtorrent_jni.cpp \
+            library/src/commonMain/kotlin/ac/cinema/libtorrent/internal/Native.kt \
+            library/src/jvmMain/kotlin/ac/cinema/libtorrent/internal/Native.jvm.kt \
+            library/src/androidMain/kotlin/ac/cinema/libtorrent/internal/Native.android.kt \
+            library/src/nativeMain/kotlin/ac/cinema/libtorrent/internal/Native.native.kt
 
       - name: Build and test
         run: ./gradlew build -x connectedAndroidTest --stacktrace
@@ -82,6 +95,12 @@ jobs:
         with:
           path: native/deps
           key: boost-${{ hashFiles('native/fetch-boost.sh') }}
+
+      - name: Cache BoringSSL builds
+        uses: actions/cache@v4
+        with:
+          path: native/boringssl-build
+          key: boringssl-macos-${{ hashFiles('native/build-boringssl.sh', '.gitmodules') }}
 
       - name: Cache native build
         uses: actions/cache@v4

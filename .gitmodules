@@ -1,3 +1,6 @@
 [submodule "native/libtorrent"]
 	path = native/libtorrent
 	url = https://github.com/arvidn/libtorrent.git
+[submodule "native/boringssl"]
+	path = native/boringssl
+	url = https://github.com/google/boringssl.git

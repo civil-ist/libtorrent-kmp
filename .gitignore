@@ -17,3 +17,5 @@ native/build/
 native/build_*/
 # Downloaded Boost headers (~180MB extracted); fetch-boost.sh restores them.
 native/deps/
+# Per-target BoringSSL builds, produced by build-boringssl.sh.
+native/boringssl-build/

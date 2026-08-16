@@ -3,9 +3,10 @@
 Kotlin Multiplatform bindings for [libtorrent](https://github.com/arvidn/libtorrent),
 targeting **JVM, Android, iOS and Linux**.
 
-libtorrent is built from a git submodule by scripts in `native/`, in the same
-shape as [secp256k1-kmp](https://github.com/ACINQ/secp256k1-kmp) — no system
-libtorrent is required, and nothing is downloaded at runtime.
+libtorrent and BoringSSL are built from git submodules by scripts in `native/`,
+in the same shape as [secp256k1-kmp](https://github.com/ACINQ/secp256k1-kmp) —
+no system libtorrent or TLS library is required, and nothing is downloaded at
+runtime. HTTPS trackers work on mobile as well as desktop.
 
 ```kotlin
 Session.open().use { session ->
@@ -83,11 +84,17 @@ Three consequences worth knowing:
 The JVM artifact runs on Android too, but the AAR is what supplies the `.so`, so
 Android consumers should depend on the Android target.
 
+Every target is built with TLS: HTTPS trackers, HTTPS web seeds and SSL
+torrents work identically everywhere. See [TLS (BoringSSL)](#tls-boringssl).
+
 **On this repository's own verification:** the JVM and `linuxX64` targets were
-built and their test suites run (26 tests each, all passing). The Android
-binaries were built for all four ABIs and confirmed present in the AAR, but the
-instrumented tests need a device. The iOS slices can only be compiled on macOS
-and are covered by the `macos` job in `.github/workflows/build.yml`.
+built and their test suites run (31 tests each, all passing). Those include a
+check that the build really is TLS-enabled, and one that opens a real SSL
+listen socket -- which exercises BoringSSL at runtime rather than merely
+confirming it linked. The Android binaries were built for all four ABIs with
+BoringSSL and confirmed present in the AAR, but the instrumented tests need a
+device. The iOS slices can only be compiled on macOS and are covered by the
+`macos` job in `.github/workflows/build.yml`.
 
 ## Using it
 
@@ -187,13 +194,14 @@ cd libtorrent-kmp
 ```
 
 The first build downloads Boost's headers (~140MB, verified against a pinned
-SHA-256) into `native/deps/`, then compiles libtorrent. Expect several minutes;
-subsequent builds reuse both.
+SHA-256) into `native/deps/`, cross-builds BoringSSL for each target under
+`native/boringssl-build/`, then compiles libtorrent. Expect on the order of ten
+minutes cold; everything is cached afterwards.
 
 Useful tasks:
 
 ```bash
-./gradlew :native:buildHost          # libtorrent + shim + JNI for this machine
+./gradlew :native:buildHost          # BoringSSL + libtorrent + shim + JNI for this machine
 ./gradlew :native:buildLinuxKonan    # the archive the linuxX64 klib links
 ./gradlew :native:buildAndroid       # all four Android ABIs
 ./gradlew :native:buildIos           # iOS slices (macOS only)
@@ -210,19 +218,70 @@ sources with Kotlin/Native's own clang and sysroot
 (`native/cmake/konan-linux-x64.toolchain.cmake`), while `buildHost` keeps
 producing the JNI library that the JVM loads against the system glibc.
 
-### OpenSSL
+### TLS (BoringSSL)
 
-The bundled builds do **not** link OpenSSL, so one configuration works
-identically on every platform without shipping an OpenSSL build for Android and
-iOS. libtorrent falls back to its built-in SHA-1 and RC4; the cost is that
-**HTTPS trackers and SSL torrents are unavailable**. `Libtorrent.hasSsl` reports
-which way the binary was built.
+libtorrent needs a TLS library for HTTPS trackers, HTTPS web seeds and SSL
+torrents. Neither Android nor iOS offers a linkable one -- Android's `libssl.so`
+left the public NDK surface at API 24, and iOS ships Security.framework instead
+-- so `native/build-boringssl.sh` cross-builds a static BoringSSL for **every**
+target:
 
-To opt in on a platform where OpenSSL is available:
+    linux  linuxKonan  darwin (universal)
+    android-{arm64-v8a,armeabi-v7a,x86_64,x86}
+    ios  iosSimulatorArm64  iosX64
+
+It is deliberately never taken from the host, even where one exists. Enabling
+TLS only where a system library happens to be present would leave HTTPS
+trackers working on desktop and silently failing on mobile, from identical
+Kotlin code -- a worse outcome than not having it at all. `Libtorrent.hasSsl`
+reports the state and should be `true` on every supported target.
+
+**Why BoringSSL rather than OpenSSL.** BoringSSL is CMake-native, so the same
+toolchain files that cross-compile libtorrent drive it unchanged -- the NDK's
+`android.toolchain.cmake`, Apple's iOS support, and the Kotlin/Native toolchain
+in `native/cmake/`. OpenSSL needs a hand-written `Configure` target per
+platform and a Perl interpreter. It also installs an OpenSSL-shaped prefix
+(`lib/libssl.a`, `lib/libcrypto.a`, `include/openssl/`), so libtorrent's own
+`find_package(OpenSSL)` resolves it with **no patching at all** -- libtorrent
+and Boost.Asio's SSL layer compiled against it without a single source change.
+
+Only the `crypto` and `ssl` targets are built; `cmake --install` is skipped
+because BoringSSL's install rule also covers the `bssl` command-line tool,
+which is of no use here and does not link against Kotlin/Native's glibc 2.19
+sysroot.
+
+**Caveats worth knowing.** BoringSSL offers no API or ABI stability guarantee
+-- it is pinned to a submodule commit, and upgrading may need work. It also
+omits parts of OpenSSL's surface by design; libtorrent happens to use only 29
+symbols across 5 files, none of which are missing, but enabling libtorrent
+features beyond what this wrapper exposes could change that. FIPS mode is not
+enabled.
+
+**Size.** Statically linking a TLS stack roughly doubles the Android
+libraries, but BoringSSL costs noticeably less than OpenSSL. Measured per ABI
+on the same machine, same flags:
+
+| ABI | no TLS | BoringSSL | OpenSSL 3.5.4 |
+|---|---|---|---|
+| `arm64-v8a` | 4.2 MB | **6.8 MB** | 10.0 MB |
+| `armeabi-v7a` | 2.8 MB | **4.4 MB** | 6.8 MB |
+| `x86_64` | 4.2 MB | **7.0 MB** | 10.9 MB |
+| `x86` | 4.2 MB | **6.6 MB** | 9.6 MB |
+
+Everything is compiled with `-ffunction-sections`/`-fdata-sections` and the
+Android libraries linked with `--gc-sections`. One BoringSSL quirk is worth
+knowing: it appends `-ggdb` to `CMAKE_C_FLAGS` unconditionally, whatever the
+build type, which tripled the archive sizes until `-g0` was forced through the
+per-config flags.
+
+To build without TLS -- smaller binaries, no HTTPS trackers:
 
 ```bash
-LTKMP_USE_OPENSSL=ON ./gradlew :native:buildHost
+LTKMP_USE_TLS=OFF ./gradlew :native:buildHost
 ```
+
+Peer encryption (MSE/PE) is unaffected either way: libtorrent's `pe_crypto.cpp`
+carries its own RC4 and does not go through libcrypto.
 
 ## Working on the binding
 
