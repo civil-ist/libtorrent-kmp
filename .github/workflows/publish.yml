@@ -80,16 +80,29 @@ jobs:
       - name: Build macOS and iOS binaries
         run: ./gradlew :native:buildHost :native:buildIos --stacktrace
 
+      # Check the actual binaries, not just the directories: the Gradle staging
+      # tasks only warn on a missing file, so this step is the sole hard gate
+      # before publishing.
       - name: Verify every target's binaries are present
         run: |
           set -e
-          for d in linux linuxKonan darwin ios iosSimulatorArm64 iosX64 \
-                   android-arm64-v8a android-armeabi-v7a android-x86_64 android-x86; do
-            if [ ! -d "native/build/$d" ]; then
-              echo "::error::native/build/$d is missing; the published artifacts would be incomplete"
-              exit 1
+          missing=0
+          for f in linux/libtorrent_kmp_jni.so \
+                   darwin/libtorrent_kmp_jni.dylib \
+                   linuxKonan/libtorrent_kmp.a \
+                   ios/libtorrent_kmp.a \
+                   iosSimulatorArm64/libtorrent_kmp.a \
+                   iosX64/libtorrent_kmp.a \
+                   android-arm64-v8a/libtorrent_kmp_jni.so \
+                   android-armeabi-v7a/libtorrent_kmp_jni.so \
+                   android-x86_64/libtorrent_kmp_jni.so \
+                   android-x86/libtorrent_kmp_jni.so; do
+            if [ ! -f "native/build/$f" ]; then
+              echo "::error::native/build/$f is missing; the published artifacts would be incomplete"
+              missing=1
             fi
           done
+          [ "$missing" -eq 0 ] || exit 1
           ls -la native/build/
 
       - name: Publish to Maven Central

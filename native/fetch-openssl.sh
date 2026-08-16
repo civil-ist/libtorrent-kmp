@@ -13,8 +13,8 @@
 #   3. a fresh download from github.com/openssl/openssl, checksum-verified
 set -euo pipefail
 
-OPENSSL_VERSION="${OPENSSL_VERSION:-3.5.4}"
-OPENSSL_SHA256="${OPENSSL_SHA256:-967311f84955316969bdb1d8d4b983718ef42338639c621ec4c34fddef355e99}"
+OPENSSL_VERSION="${OPENSSL_VERSION:-3.5.7}"
+OPENSSL_SHA256="${OPENSSL_SHA256:-a8c0d28a529ca480f9f36cf5792e2cd21984552a3c8e4aa11a24aa31aeac98e8}"
 
 DEPS_DIR="$(cd "$(dirname "$0")" && pwd)/deps"
 TARBALL="$DEPS_DIR/openssl-${OPENSSL_VERSION}.tar.gz"

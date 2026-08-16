@@ -58,9 +58,32 @@ val fetchBoost by tasks.registering(Exec::class) {
     group = "build"
     description = "Downloads and unpacks the Boost headers libtorrent needs."
 
+    inputs.files(projectDir.resolve("fetch-boost.sh"))
+    listOf("BOOST_VERSION", "BOOST_ROOT", "LTKMP_ALLOW_SYSTEM_BOOST").forEach { name ->
+        inputs.property("env.$name", System.getenv(name) ?: "")
+    }
     outputs.dir(layout.projectDirectory.dir("deps"))
     workingDir = projectDir
     commandLine(bash, "fetch-boost.sh")
+}
+
+/**
+ * Inputs shared by every native compile task: the libtorrent submodule (the
+ * bulk of what gets compiled), the scripts that fetch and cross-build its
+ * dependencies, and the environment that changes what gets built. Without
+ * these, bumping the submodule or flipping `LTKMP_USE_OPENSSL` would leave the
+ * tasks UP-TO-DATE on stale binaries.
+ */
+fun Task.nativeSourceInputs() {
+    inputs.dir(projectDir.resolve("libtorrent"))
+    inputs.files(
+        projectDir.resolve("fetch-openssl.sh"),
+        projectDir.resolve("build-openssl.sh"),
+        projectDir.resolve("konan-toolchain.sh"),
+    )
+    listOf("LTKMP_USE_OPENSSL", "OPENSSL_VERSION", "OPENSSL_SRC").forEach { name ->
+        inputs.property("env.$name", System.getenv(name) ?: "")
+    }
 }
 
 /** libtorrent + the C shim + the JNI bridge, for the machine doing the build. */
@@ -75,6 +98,7 @@ val buildHost by tasks.registering(Exec::class) {
         projectDir.resolve("CMakeLists.txt"),
     )
     inputs.dir(projectDir.resolve("c"))
+    nativeSourceInputs()
     outputs.dir(projectDir.resolve("build/$hostTarget"))
 
     workingDir = projectDir
@@ -112,6 +136,7 @@ val buildLinuxKonan by tasks.registering(Exec::class) {
         projectDir.resolve("cmake/konan-linux-x64.toolchain.cmake"),
     )
     inputs.dir(projectDir.resolve("c"))
+    nativeSourceInputs()
     outputs.dir(projectDir.resolve("build/linuxKonan"))
 
     workingDir = projectDir
@@ -136,9 +161,11 @@ androidAbis.forEach { abi ->
             projectDir.resolve("CMakeLists.txt"),
         )
         inputs.dir(projectDir.resolve("c"))
+        nativeSourceInputs()
         outputs.dir(projectDir.resolve("build/android-$abi"))
 
         val ndk = findNdk()
+        inputs.property("env.ANDROID_NDK", ndk?.absolutePath ?: "")
         val abiName = abi
         onlyIf { task ->
             if (ndk == null) {
@@ -178,6 +205,7 @@ iosVariants.forEach { variant ->
             projectDir.resolve("CMakeLists.txt"),
         )
         inputs.dir(projectDir.resolve("c"))
+        nativeSourceInputs()
         outputs.dir(projectDir.resolve("build/$variant"))
 
         val isMacHost = currentOs.isMacOsX
