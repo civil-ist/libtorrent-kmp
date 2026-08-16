@@ -30,11 +30,11 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Cache Boost headers
+      - name: Cache Boost and OpenSSL sources
         uses: actions/cache@v4
         with:
           path: native/deps
-          key: boost-${{ hashFiles('native/fetch-boost.sh') }}
+          key: deps-${{ hashFiles('native/fetch-boost.sh', 'native/fetch-openssl.sh') }}
 
       - name: Build native artifacts
         run: ./gradlew :native:buildHost :native:buildLinuxKonan :native:buildAndroid --stacktrace
@@ -63,11 +63,11 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Cache Boost headers
+      - name: Cache Boost and OpenSSL sources
         uses: actions/cache@v4
         with:
           path: native/deps
-          key: boost-${{ hashFiles('native/fetch-boost.sh') }}
+          key: deps-${{ hashFiles('native/fetch-boost.sh', 'native/fetch-openssl.sh') }}
 
       # Drops linux/, linuxKonan/ and android-*/ into native/build/ alongside
       # the darwin/ and ios*/ directories the next step produces.

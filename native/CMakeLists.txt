@@ -13,11 +13,21 @@ cmake_minimum_required(VERSION 3.16.0)
 project(libtorrent_kmp CXX)
 
 option(LTKMP_BUILD_JNI "Build the JNI bridge shared library" OFF)
-option(LTKMP_USE_OPENSSL "Link against OpenSSL (enables HTTPS trackers and SSL torrents)" OFF)
+option(LTKMP_USE_OPENSSL "Link against OpenSSL (enables HTTPS trackers and SSL torrents)" ON)
+
+# Where build-openssl.sh left the static OpenSSL for this target.
+set(LTKMP_OPENSSL_ROOT "" CACHE PATH "Prefix of the OpenSSL built for this target")
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+# One section per function throughout, so --gc-sections at link time can drop
+# everything unreachable. Worth it because statically linking OpenSSL and
+# libtorrent pulls in far more than the shim actually calls.
+if(NOT MSVC)
+	add_compile_options(-ffunction-sections -fdata-sections)
+endif()
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 	set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
@@ -54,13 +64,52 @@ set(encryption ON CACHE BOOL "" FORCE)
 set(exceptions ON CACHE BOOL "" FORCE)
 set(deprecated-functions OFF CACHE BOOL "" FORCE)
 
-if(NOT LTKMP_USE_OPENSSL)
-	# Stop libtorrent's CMake from picking up a host OpenSSL that we cannot
-	# guarantee on Android/iOS. libtorrent falls back to its built-in SHA-1 and
-	# RC4 implementations; HTTPS trackers and SSL torrents are unavailable.
+# ---------------------------------------------------------------------------
+# OpenSSL
+# ---------------------------------------------------------------------------
+# Built from source per target by build-openssl.sh, never taken from the host:
+# Android and iOS have no linkable system OpenSSL, and using one where it
+# happens to exist would leave HTTPS trackers working on desktop and silently
+# failing on mobile.
+if(LTKMP_USE_OPENSSL)
+	if(NOT LTKMP_OPENSSL_ROOT AND DEFINED ENV{LTKMP_OPENSSL_ROOT})
+		set(LTKMP_OPENSSL_ROOT $ENV{LTKMP_OPENSSL_ROOT})
+	endif()
+
+	if(NOT LTKMP_OPENSSL_ROOT)
+		message(FATAL_ERROR
+			"LTKMP_USE_OPENSSL is ON but LTKMP_OPENSSL_ROOT is not set. "
+			"Run native/build-openssl.sh for this target first, or configure "
+			"with -DLTKMP_USE_OPENSSL=OFF to build without TLS.")
+	endif()
+	if(NOT EXISTS "${LTKMP_OPENSSL_ROOT}/lib/libssl.a")
+		message(FATAL_ERROR
+			"No static OpenSSL at ${LTKMP_OPENSSL_ROOT}/lib/libssl.a. "
+			"Run native/build-openssl.sh for this target.")
+	endif()
+
+	# Written to the cache so FindOpenSSL's find_library/find_path calls are
+	# no-ops. Left as plain variables it still consults pkg-config and can
+	# resolve the *host* OpenSSL on a desktop build -- which happens to work on
+	# Linux and would quietly produce a mismatched binary anywhere else.
+	set(OPENSSL_ROOT_DIR "${LTKMP_OPENSSL_ROOT}" CACHE PATH "" FORCE)
+	set(OPENSSL_USE_STATIC_LIBS ON CACHE BOOL "" FORCE)
+	set(OPENSSL_INCLUDE_DIR "${LTKMP_OPENSSL_ROOT}/include" CACHE PATH "" FORCE)
+	set(OPENSSL_CRYPTO_LIBRARY "${LTKMP_OPENSSL_ROOT}/lib/libcrypto.a" CACHE FILEPATH "" FORCE)
+	set(OPENSSL_SSL_LIBRARY "${LTKMP_OPENSSL_ROOT}/lib/libssl.a" CACHE FILEPATH "" FORCE)
+	list(APPEND CMAKE_FIND_ROOT_PATH "${LTKMP_OPENSSL_ROOT}")
+
+	set(CMAKE_DISABLE_FIND_PACKAGE_GnuTLS ON CACHE BOOL "" FORCE)
+	set(CMAKE_DISABLE_FIND_PACKAGE_LibGcrypt ON CACHE BOOL "" FORCE)
+	message(STATUS "libtorrent-kmp: OpenSSL from ${LTKMP_OPENSSL_ROOT}")
+else()
+	# libtorrent falls back to its built-in SHA-1; peer encryption still works
+	# (pe_crypto.cpp carries its own RC4), but HTTPS trackers, HTTPS web seeds
+	# and SSL torrents are unavailable.
 	set(CMAKE_DISABLE_FIND_PACKAGE_OpenSSL ON CACHE BOOL "" FORCE)
 	set(CMAKE_DISABLE_FIND_PACKAGE_GnuTLS ON CACHE BOOL "" FORCE)
 	set(CMAKE_DISABLE_FIND_PACKAGE_LibGcrypt ON CACHE BOOL "" FORCE)
+	message(STATUS "libtorrent-kmp: building without TLS (LTKMP_USE_OPENSSL=OFF)")
 endif()
 
 add_subdirectory(libtorrent EXCLUDE_FROM_ALL)
@@ -127,8 +176,16 @@ if(LTKMP_BUILD_JNI)
 	endif()
 
 	# Release builds keep no debug info: unstripped, each Android ABI is ~86MB
-	# against ~5MB stripped, and all four ship in the same AAR.
+	# against a few MB stripped, and all four ship in the same AAR.
 	if(ANDROID AND CMAKE_BUILD_TYPE STREQUAL "Release")
 		target_link_options(libtorrent_kmp_jni PRIVATE "-s")
+
+		# Statically linking OpenSSL pulls in far more of libcrypto than
+		# libtorrent calls. Emitting one section per function and letting the
+		# linker drop the unreachable ones claws most of that back. Safe here
+		# because the only entry points that must survive are the JNIEXPORT
+		# ones, which are referenced from the dynamic symbol table.
+		target_compile_options(libtorrent_kmp_jni PRIVATE -ffunction-sections -fdata-sections)
+		target_link_options(libtorrent_kmp_jni PRIVATE "-Wl,--gc-sections")
 	endif()
 endif()

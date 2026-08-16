@@ -5,7 +5,9 @@ targeting **JVM, Android, iOS and Linux**.
 
 libtorrent is built from a git submodule by scripts in `native/`, in the same
 shape as [secp256k1-kmp](https://github.com/ACINQ/secp256k1-kmp) — no system
-libtorrent is required, and nothing is downloaded at runtime.
+libtorrent is required, and nothing is downloaded at runtime. OpenSSL is
+cross-built from source for every target too, so HTTPS trackers work on mobile
+as well as desktop.
 
 ```kotlin
 Session.open().use { session ->
@@ -83,11 +85,15 @@ Three consequences worth knowing:
 The JVM artifact runs on Android too, but the AAR is what supplies the `.so`, so
 Android consumers should depend on the Android target.
 
+Every target is built with TLS: HTTPS trackers, HTTPS web seeds and SSL torrents
+work identically everywhere. See [OpenSSL](#openssl) for how that is arranged.
+
 **On this repository's own verification:** the JVM and `linuxX64` targets were
-built and their test suites run (26 tests each, all passing). The Android
-binaries were built for all four ABIs and confirmed present in the AAR, but the
-instrumented tests need a device. The iOS slices can only be compiled on macOS
-and are covered by the `macos` job in `.github/workflows/build.yml`.
+built and their test suites run (30 tests each, all passing, including a check
+that the build really is TLS-enabled). The Android binaries were built for all
+four ABIs with OpenSSL and confirmed present in the AAR, but the instrumented
+tests need a device. The iOS slices can only be compiled on macOS and are
+covered by the `macos` job in `.github/workflows/build.yml`.
 
 ## Using it
 
@@ -176,7 +182,8 @@ message and libtorrent type intact, so nothing is invisible.
 
 ## Building from source
 
-Prerequisites: JDK 17+, CMake 3.16+, a C++17 compiler, Python 3, and `git`.
+Prerequisites: JDK 17+, CMake 3.16+, a C++17 compiler, Perl (OpenSSL's build
+system needs it), Python 3, and `git`.
 Android additionally needs the NDK (found automatically from `local.properties`
 or `ANDROID_NDK_HOME`); iOS needs macOS with Xcode.
 
@@ -186,14 +193,15 @@ cd libtorrent-kmp
 ./gradlew build
 ```
 
-The first build downloads Boost's headers (~140MB, verified against a pinned
-SHA-256) into `native/deps/`, then compiles libtorrent. Expect several minutes;
-subsequent builds reuse both.
+The first build downloads Boost's headers and the OpenSSL source (both verified
+against pinned SHA-256s) into `native/deps/`, cross-builds OpenSSL for each
+target under `native/openssl/`, then compiles libtorrent. Expect on the order of
+fifteen minutes cold; everything is cached afterwards.
 
 Useful tasks:
 
 ```bash
-./gradlew :native:buildHost          # libtorrent + shim + JNI for this machine
+./gradlew :native:buildHost          # OpenSSL + libtorrent + shim + JNI for this machine
 ./gradlew :native:buildLinuxKonan    # the archive the linuxX64 klib links
 ./gradlew :native:buildAndroid       # all four Android ABIs
 ./gradlew :native:buildIos           # iOS slices (macOS only)
@@ -212,17 +220,48 @@ producing the JNI library that the JVM loads against the system glibc.
 
 ### OpenSSL
 
-The bundled builds do **not** link OpenSSL, so one configuration works
-identically on every platform without shipping an OpenSSL build for Android and
-iOS. libtorrent falls back to its built-in SHA-1 and RC4; the cost is that
-**HTTPS trackers and SSL torrents are unavailable**. `Libtorrent.hasSsl` reports
-which way the binary was built.
+libtorrent needs OpenSSL for HTTPS trackers, HTTPS web seeds and SSL torrents.
+Neither Android nor iOS offers a linkable one -- Android's `libssl.so` left the
+public NDK surface at API 24, and iOS ships Security.framework instead -- so
+`native/build-openssl.sh` cross-builds a static OpenSSL for **every** target:
 
-To opt in on a platform where OpenSSL is available:
+    linux  linuxKonan  darwin (universal)
+    android-{arm64-v8a,armeabi-v7a,x86_64,x86}
+    ios  iosSimulatorArm64  iosX64
+
+It is deliberately never taken from the host, even where one exists. Enabling
+TLS only where a system OpenSSL happens to be present would leave HTTPS
+trackers working on desktop and silently failing on mobile, from identical
+Kotlin code -- a worse outcome than not having it at all. `Libtorrent.hasSsl`
+reports the state and should be `true` on every supported target.
+
+OpenSSL is pinned to a release tarball verified against a SHA-256, rather than
+added as a submodule: the git repository carries ~500MB of history for a single
+pinned release that every contributor would then clone.
+
+The cost is size. Statically linking OpenSSL roughly doubles the Android
+libraries -- measured per ABI, before and after:
+
+| ABI | without TLS | with TLS |
+|---|---|---|
+| `arm64-v8a` | 4.2 MB | 10.0 MB |
+| `armeabi-v7a` | 2.8 MB | 6.8 MB |
+| `x86_64` | 4.2 MB | 10.9 MB |
+| `x86` | 4.2 MB | 9.6 MB |
+
+Compiling everything with `-ffunction-sections` and linking with
+`--gc-sections` claws back around 10% of that; the remainder is code libtorrent
+genuinely reaches. If size matters more than HTTPS trackers for your app, build
+with TLS off.
+
+To build without TLS -- smaller binaries, no HTTPS trackers:
 
 ```bash
-LTKMP_USE_OPENSSL=ON ./gradlew :native:buildHost
+LTKMP_USE_OPENSSL=OFF ./gradlew :native:buildHost
 ```
+
+Peer encryption (MSE/PE) is unaffected either way: libtorrent's `pe_crypto.cpp`
+carries its own RC4 and does not go through libcrypto.
 
 ## Working on the binding
 

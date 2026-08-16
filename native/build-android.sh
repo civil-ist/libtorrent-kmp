@@ -18,6 +18,16 @@ HERE="$(pwd)"
 BOOST_ROOT="$(bash ./fetch-boost.sh)"
 export BOOST_ROOT
 
+USE_OPENSSL="${LTKMP_USE_OPENSSL:-ON}"
+
+# Android has no linkable system OpenSSL -- libssl.so left the public NDK
+# surface at API 24 -- so it is cross-built for this ABI first.
+OPENSSL_OPT=()
+if [[ "$USE_OPENSSL" != "OFF" ]]; then
+  TARGET="android-$ARCH" ANDROID_NDK="$ANDROID_NDK" bash ./build-openssl.sh
+  OPENSSL_OPT=("-DLTKMP_OPENSSL_ROOT=$HERE/openssl/android-$ARCH")
+fi
+
 BUILD_DIR="$HERE/build_android_$ARCH"
 OUT_DIR="$HERE/build/android-$ARCH"
 
@@ -28,7 +38,9 @@ cmake -B "$BUILD_DIR" -S "$HERE" \
   -DANDROID_STL=c++_static \
   -DCMAKE_BUILD_TYPE=Release \
   -DLTKMP_BUILD_JNI=ON \
-  -DBOOST_ROOT="$BOOST_ROOT"
+  -DLTKMP_USE_OPENSSL="$USE_OPENSSL" \
+  -DBOOST_ROOT="$BOOST_ROOT" \
+  "${OPENSSL_OPT[@]}"
 
 cmake --build "$BUILD_DIR" --config Release --parallel "$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
 

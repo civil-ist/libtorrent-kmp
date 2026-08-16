@@ -22,6 +22,9 @@ BOOST_ROOT="$(bash ./fetch-boost.sh)"
 export BOOST_ROOT
 
 IOS_DEPLOYMENT_TARGET="${IOS_DEPLOYMENT_TARGET:-13.0}"
+export IOS_DEPLOYMENT_TARGET
+
+USE_OPENSSL="${LTKMP_USE_OPENSSL:-ON}"
 
 case "$VARIANT" in
   ios)
@@ -42,6 +45,15 @@ case "$VARIANT" in
     ;;
 esac
 
+# iOS ships Security.framework rather than OpenSSL, so it is built per slice.
+OPENSSL_OPT=()
+OPENSSL_LIBS=()
+if [[ "$USE_OPENSSL" != "OFF" ]]; then
+  TARGET="$VARIANT" bash ./build-openssl.sh
+  OPENSSL_OPT=("-DLTKMP_OPENSSL_ROOT=$HERE/openssl/$VARIANT")
+  OPENSSL_LIBS=("$HERE/openssl/$VARIANT/lib/libssl.a" "$HERE/openssl/$VARIANT/lib/libcrypto.a")
+fi
+
 BUILD_DIR="$HERE/build_$VARIANT"
 OUT_DIR="$HERE/build/$VARIANT"
 
@@ -52,7 +64,9 @@ cmake -B "$BUILD_DIR" -S "$HERE" \
   -DCMAKE_OSX_DEPLOYMENT_TARGET="$IOS_DEPLOYMENT_TARGET" \
   -DCMAKE_BUILD_TYPE=Release \
   -DLTKMP_BUILD_JNI=OFF \
-  -DBOOST_ROOT="$BOOST_ROOT"
+  -DLTKMP_USE_OPENSSL="$USE_OPENSSL" \
+  -DBOOST_ROOT="$BOOST_ROOT" \
+  "${OPENSSL_OPT[@]}"
 
 cmake --build "$BUILD_DIR" --config Release --parallel "$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
 
@@ -63,6 +77,7 @@ SHIM_A="$(find "$BUILD_DIR" -name 'libtorrent_c.a' | head -1)"
 [[ -f "$LT_A"   ]] || { echo "libtorrent static library not found in $BUILD_DIR"; exit 1; }
 [[ -f "$SHIM_A" ]] || { echo "libtorrent_c static library not found in $BUILD_DIR"; exit 1; }
 
-bash ./merge-archives.sh "$OUT_DIR/libtorrent_kmp.a" "$SHIM_A" "$LT_A"
+# cinterop links exactly one archive, so OpenSSL is folded in here.
+bash ./merge-archives.sh "$OUT_DIR/libtorrent_kmp.a" "$SHIM_A" "$LT_A" "${OPENSSL_LIBS[@]}"
 
 echo "Build done for $VARIANT -> $OUT_DIR"

@@ -32,6 +32,47 @@ class LibtorrentTest {
     }
 
     @Test
+    fun isBuiltWithTls() {
+        // OpenSSL is cross-built for every target rather than taken from the
+        // host, so this must hold identically everywhere -- a platform where it
+        // did not would fail HTTPS tracker announces at runtime instead.
+        assertTrue(
+            Libtorrent.hasSsl,
+            "expected a TLS-enabled build; HTTPS trackers and SSL torrents would be unavailable"
+        )
+    }
+
+    @Test
+    fun acceptsHttpsTrackers() {
+        // A torrent whose announce URL is https:// parses and keeps that
+        // tracker. Nothing is announced here -- the tests never touch the
+        // network -- but combined with isBuiltWithTls this covers the path that
+        // silently failed when OpenSSL was absent.
+        val info = TorrentInfo.fromBytes(
+            minimalTorrent(announce = "https://tracker.example.com/announce")
+        )
+        assertEquals(1, info.trackers.size)
+        assertEquals("https://tracker.example.com/announce", info.trackers[0].url)
+
+        withOfflineSession { session ->
+            AddTorrentParams.fromTorrentBytes(
+                minimalTorrent(announce = "https://tracker.example.com/announce")
+            ).use { params ->
+                params.savePath = tempDir()
+                params.flags = TorrentFlags.Paused or TorrentFlags.UploadMode
+                session.addTorrent(params).use { torrent ->
+                    assertTrue(torrent.isValid)
+                    assertEquals(
+                        "https://tracker.example.com/announce",
+                        torrent.torrentInfo?.trackers?.firstOrNull()?.url
+                    )
+                    session.removeTorrent(torrent)
+                }
+            }
+        }
+    }
+
+    @Test
     fun parsesMagnetUri() {
         val hash = Libtorrent.parseMagnetUri(magnet)
         assertEquals(magnetHashHex, hash.v1Hex())
@@ -443,7 +484,7 @@ class LibtorrentTest {
      * Avoids checking a binary fixture into the repository and keeps the test
      * independent of any external file.
      */
-    private fun minimalTorrent(): ByteArray {
+    private fun minimalTorrent(announce: String = "http://tracker.example.com/announce"): ByteArray {
         val out = mutableListOf<Byte>()
         fun raw(s: String) = s.encodeToByteArray().forEach { out.add(it) }
         fun str(s: String) {
@@ -453,7 +494,7 @@ class LibtorrentTest {
         }
 
         raw("d")
-        str("announce"); str("http://tracker.example.com/announce")
+        str("announce"); str(announce)
         str("info")
         raw("d")
         str("length"); raw("i1024e")
