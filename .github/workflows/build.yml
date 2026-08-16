@@ -1,0 +1,113 @@
+name: Build
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux (JVM, Android, linuxX64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      # The Boost headers are ~180MB extracted and never change for a given
+      # version, so caching them saves several minutes per run.
+      - name: Cache Boost headers
+        uses: actions/cache@v4
+        with:
+          path: native/deps
+          key: boost-${{ hashFiles('native/fetch-boost.sh') }}
+
+      # libtorrent takes a few minutes to compile and only changes when the
+      # submodule or the shim does.
+      - name: Cache native build
+        uses: actions/cache@v4
+        with:
+          path: |
+            native/build_linux
+            native/build_linuxKonan
+            native/build_android_*
+          key: native-linux-${{ hashFiles('native/c/**', 'native/CMakeLists.txt', 'native/**/*.sh', '.gitmodules') }}
+
+      - name: Check generated bindings are current
+        # The binding layer is generated; a hand edit to one side would
+        # otherwise slip through unnoticed.
+        run: |
+          python3 tools/gen_bindings.py
+          git diff --exit-code -- native/c/src/libtorrent_jni.cpp library/src
+
+      - name: Build and test
+        run: ./gradlew build -x connectedAndroidTest --stacktrace
+
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports-linux
+          path: library/build/reports/tests
+
+  macos:
+    name: macOS (JVM, iOS)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Cache Boost headers
+        uses: actions/cache@v4
+        with:
+          path: native/deps
+          key: boost-${{ hashFiles('native/fetch-boost.sh') }}
+
+      - name: Cache native build
+        uses: actions/cache@v4
+        with:
+          path: |
+            native/build_darwin
+            native/build_ios
+            native/build_iosSimulatorArm64
+            native/build_iosX64
+          key: native-macos-${{ hashFiles('native/c/**', 'native/CMakeLists.txt', 'native/**/*.sh', '.gitmodules') }}
+
+      # This is what actually verifies the iOS path: the slices cannot be built
+      # anywhere but macOS, so a Linux-only CI would never exercise them.
+      - name: Build iOS slices
+        run: ./gradlew :native:buildIos --stacktrace
+
+      - name: Build and test
+        run: |
+          ./gradlew :library:jvmTest \
+                    :library:iosSimulatorArm64Test \
+                    :library:compileKotlinIosArm64 \
+                    --stacktrace
+
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports-macos
+          path: library/build/reports/tests

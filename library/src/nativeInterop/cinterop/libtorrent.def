@@ -1,0 +1,32 @@
+# cinterop definition for the libtorrent-kmp C shim.
+#
+# Only libtorrent_c.h is parsed -- cinterop cannot read libtorrent's own C++
+# headers, which is the whole reason the shim exists.
+#
+# The static library is produced by native/build.sh (Linux) and
+# native/build-ios.sh (iOS); both merge libtorrent and the shim into a single
+# archive, because a cinterop `staticLibraries` entry names exactly one file.
+#
+# The directory holding that archive is supplied by library/build.gradle.kts as
+# an absolute `-libraryPath`: cinterop resolves a relative libraryPaths entry
+# against its own working directory, not against this file.
+
+package = libtorrent
+
+headers = libtorrent_c.h
+headerFilter = libtorrent_c.h
+
+# libtorrent is C++, so the C++ runtime and the threading/maths libraries it
+# depends on have to be linked into the final Kotlin/Native binary explicitly.
+
+staticLibraries.linux_x64 = libtorrent_kmp.a
+linkerOpts.linux_x64 = -lstdc++ -lpthread -lm -ldl
+
+staticLibraries.ios_arm64 = libtorrent_kmp.a
+linkerOpts.ios_arm64 = -lc++ -framework CoreFoundation -framework SystemConfiguration
+
+staticLibraries.ios_simulator_arm64 = libtorrent_kmp.a
+linkerOpts.ios_simulator_arm64 = -lc++ -framework CoreFoundation -framework SystemConfiguration
+
+staticLibraries.ios_x64 = libtorrent_kmp.a
+linkerOpts.ios_x64 = -lc++ -framework CoreFoundation -framework SystemConfiguration

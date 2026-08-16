@@ -5,8 +5,13 @@ android-minSdk = "24"
 kotlin = "2.4.10"
 vanniktech-maven-publish = "0.36.0"
 
+androidx-test-core = "1.7.0"
+androidx-test-runner = "1.7.0"
+
 [libraries]
 kotlin-test = { module = "org.jetbrains.kotlin:kotlin-test", version.ref = "kotlin" }
+androidx-test-core = { module = "androidx.test:core", version.ref = "androidx-test-core" }
+androidx-test-runner = { module = "androidx.test:runner", version.ref = "androidx-test-runner" }
 
 [plugins]
 android-kotlin-multiplatform-library = { id = "com.android.kotlin.multiplatform.library", version.ref = "agp" }

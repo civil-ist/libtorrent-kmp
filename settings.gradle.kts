@@ -14,4 +14,6 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "libtorrent-kmp"
+
 include(":library")
+include(":native")

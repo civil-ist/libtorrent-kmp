@@ -1,0 +1,3 @@
+[submodule "native/libtorrent"]
+	path = native/libtorrent
+	url = https://github.com/arvidn/libtorrent.git

@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+#
+# Builds libtorrent + the C shim for one iOS slice.
+#
+# Uses CMake's built-in iOS support (CMAKE_SYSTEM_NAME=iOS, CMake >= 3.14)
+# rather than vendoring a third-party toolchain file. Only static libraries are
+# produced, so no code signing is involved.
+#
+# Required env:
+#   VARIANT  ios | iosSimulatorArm64 | iosX64
+#
+# Outputs native/build/$VARIANT/libtorrent_kmp.a
+set -euo pipefail
+
+[[ -z "${VARIANT:-}" ]] && echo "Please set the VARIANT variable" && exit 1
+[[ "$(uname -s)" == "Darwin" ]] || { echo "iOS slices can only be built on macOS"; exit 1; }
+
+cd "$(dirname "$0")"
+HERE="$(pwd)"
+
+BOOST_ROOT="$(bash ./fetch-boost.sh)"
+export BOOST_ROOT
+
+IOS_DEPLOYMENT_TARGET="${IOS_DEPLOYMENT_TARGET:-13.0}"
+
+case "$VARIANT" in
+  ios)
+    SYSROOT=iphoneos
+    ARCHS=arm64
+    ;;
+  iosSimulatorArm64)
+    SYSROOT=iphonesimulator
+    ARCHS=arm64
+    ;;
+  iosX64)
+    SYSROOT=iphonesimulator
+    ARCHS=x86_64
+    ;;
+  *)
+    echo "Unknown VARIANT=$VARIANT"
+    exit 1
+    ;;
+esac
+
+BUILD_DIR="$HERE/build_$VARIANT"
+OUT_DIR="$HERE/build/$VARIANT"
+
+cmake -B "$BUILD_DIR" -S "$HERE" \
+  -DCMAKE_SYSTEM_NAME=iOS \
+  -DCMAKE_OSX_SYSROOT="$SYSROOT" \
+  -DCMAKE_OSX_ARCHITECTURES="$ARCHS" \
+  -DCMAKE_OSX_DEPLOYMENT_TARGET="$IOS_DEPLOYMENT_TARGET" \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DLTKMP_BUILD_JNI=OFF \
+  -DBOOST_ROOT="$BOOST_ROOT"
+
+cmake --build "$BUILD_DIR" --config Release --parallel "$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
+
+mkdir -p "$OUT_DIR"
+
+LT_A="$(find "$BUILD_DIR" -name 'libtorrent-rasterbar*.a' | head -1)"
+SHIM_A="$(find "$BUILD_DIR" -name 'libtorrent_c.a' | head -1)"
+[[ -f "$LT_A"   ]] || { echo "libtorrent static library not found in $BUILD_DIR"; exit 1; }
+[[ -f "$SHIM_A" ]] || { echo "libtorrent_c static library not found in $BUILD_DIR"; exit 1; }
+
+bash ./merge-archives.sh "$OUT_DIR/libtorrent_kmp.a" "$SHIM_A" "$LT_A"
+
+echo "Build done for $VARIANT -> $OUT_DIR"
