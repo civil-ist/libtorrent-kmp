@@ -106,6 +106,22 @@ class LibtorrentTest {
         }
     }
 
+    /**
+     * libtorrent only has its `webtorrent_*` settings when it is built with WebTorrent
+     * (libtorrent >= 2.1, `TORRENT_USE_RTC`), and an unknown name throws, so this fails on a
+     * build that quietly lost it.
+     */
+    @Test
+    fun isBuiltWithWebTorrent() {
+        SessionSettings.create().use { settings ->
+            settings.setString("webtorrent_stun_server", "stun.example.org:3478")
+            assertEquals("stun.example.org:3478", settings.getString("webtorrent_stun_server"))
+
+            settings.setInt("max_webtorrent_offers", 4)
+            assertEquals(4, settings.getInt("max_webtorrent_offers"))
+        }
+    }
+
     @Test
     fun readsAndWritesSettingsByName() {
         SessionSettings.create().use { settings ->

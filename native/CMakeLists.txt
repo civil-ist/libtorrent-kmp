@@ -63,6 +63,11 @@ set(dht ON CACHE BOOL "" FORCE)
 set(encryption ON CACHE BOOL "" FORCE)
 set(exceptions ON CACHE BOOL "" FORCE)
 set(deprecated-functions OFF CACHE BOOL "" FORCE)
+# WebTorrent (libtorrent >= 2.1): BitTorrent over WebRTC data channels, built on
+# libdatachannel, which libtorrent adds as its own subdirectory. Its WebRTC peers
+# are signalled through WebSocket trackers. libtorrent defaults it on; it is set
+# here so the choice is visible, and so a consumer can see what it is linking.
+set(webtorrent ON CACHE BOOL "" FORCE)
 
 # ---------------------------------------------------------------------------
 # OpenSSL
@@ -132,6 +137,16 @@ target_include_directories(libtorrent_c PUBLIC
 )
 
 target_link_libraries(libtorrent_c PUBLIC torrent-rasterbar)
+
+# WebTorrent's libraries are EXCLUDE_FROM_ALL and reach libtorrent_c only through
+# torrent-rasterbar's private link, which builds them for the JNI library's link
+# but not for a static-only build. Kotlin/Native merges their archives into
+# libtorrent_kmp.a (build.sh, build-ios.sh), so build them either way.
+foreach(rtc_target datachannel-static juice-static usrsctp)
+	if(TARGET ${rtc_target})
+		add_dependencies(libtorrent_c ${rtc_target})
+	endif()
+endforeach()
 
 set_target_properties(libtorrent_c PROPERTIES
 	OUTPUT_NAME "libtorrent_c"

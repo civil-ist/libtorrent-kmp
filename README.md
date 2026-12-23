@@ -88,6 +88,13 @@ Android consumers should depend on the Android target.
 Every target is built with TLS: HTTPS trackers, HTTPS web seeds and SSL torrents
 work identically everywhere. See [OpenSSL](#openssl) for how that is arranged.
 
+Every target is also built with **WebTorrent** (libtorrent 2.1): BitTorrent over
+WebRTC data channels, on libdatachannel, which libtorrent pins as its own
+submodule along with the ICE (libjuice) and SCTP (usrsctp) libraries under it.
+WebRTC peers are signalled through WebSocket trackers (`ws://` and `wss://`), and
+`webtorrent_stun_server` and `max_webtorrent_offers` are ordinary settings. A
+checkout needs `--recurse-submodules` for libdatachannel's dependencies too.
+
 **On this repository's own verification:** the JVM and `linuxX64` targets were
 built and their test suites run (30 tests each, all passing, including a check
 that the build really is TLS-enabled). The Android binaries were built for all

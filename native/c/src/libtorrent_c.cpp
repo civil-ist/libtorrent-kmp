@@ -23,6 +23,7 @@
 #include <libtorrent/bdecode.hpp>
 #include <libtorrent/bencode.hpp>
 #include <libtorrent/error_code.hpp>
+#include <libtorrent/load_torrent.hpp>
 #include <libtorrent/magnet_uri.hpp>
 #include <libtorrent/operations.hpp>
 #include <libtorrent/peer_info.hpp>
@@ -175,7 +176,14 @@ struct lt_settings      { lt::settings_pack pack; };
 struct lt_session       { std::unique_ptr<lt::session> ses; };
 struct lt_add_params    { lt::add_torrent_params atp; };
 struct lt_torrent       { lt::torrent_handle handle; };
-struct lt_torrent_info  { std::shared_ptr<lt::torrent_info> ti; };
+/*
+ * libtorrent 2.1 keeps a .torrent's metadata -- trackers, web seeds, comment,
+ * creator, creation date -- in the add_torrent_params that load_torrent_*()
+ * returns, not in torrent_info. `meta` carries them beside the info, filled
+ * from wherever the info came from: a file or buffer has all of them, an
+ * add_params what it holds, and a live torrent its current trackers and seeds.
+ */
+struct lt_torrent_info  { std::shared_ptr<const lt::torrent_info> ti; lt::add_torrent_params meta; };
 struct lt_status        { lt::torrent_status status; };
 struct lt_torrent_list  { std::vector<lt::torrent_handle> handles; };
 
@@ -544,14 +552,8 @@ lt_add_params* lt_add_params_from_torrent_file(const char* path)
 {
     if (path == nullptr) return nullptr;
     return guard([&]() -> lt_add_params* {
-        lt::error_code ec;
-        auto ti = std::make_shared<lt::torrent_info>(std::string(path), ec);
-        if (ec) {
-            set_error(ec);
-            return nullptr;
-        }
         auto* out = new lt_add_params();
-        out->atp.ti = std::move(ti);
+        out->atp = lt::load_torrent_file(std::string(path));
         return out;
     }, nullptr);
 }
@@ -560,15 +562,9 @@ lt_add_params* lt_add_params_from_torrent_buffer(const uint8_t* data, size_t len
 {
     if (data == nullptr) return nullptr;
     return guard([&]() -> lt_add_params* {
-        lt::error_code ec;
         lt::span<char const> buf(reinterpret_cast<char const*>(data), static_cast<long>(len));
-        auto ti = std::make_shared<lt::torrent_info>(buf, ec, lt::from_span);
-        if (ec) {
-            set_error(ec);
-            return nullptr;
-        }
         auto* out = new lt_add_params();
-        out->atp.ti = std::move(ti);
+        out->atp = lt::load_torrent_buffer(buf);
         return out;
     }, nullptr);
 }
@@ -745,6 +741,12 @@ lt_torrent_info* lt_add_params_get_torrent_info(const lt_add_params* p)
         // handle does not disturb `p`.
         auto* out = new lt_torrent_info();
         out->ti = p->atp.ti;
+        out->meta.trackers = p->atp.trackers;
+        out->meta.tracker_tiers = p->atp.tracker_tiers;
+        out->meta.url_seeds = p->atp.url_seeds;
+        out->meta.comment = p->atp.comment;
+        out->meta.created_by = p->atp.created_by;
+        out->meta.creation_date = p->atp.creation_date;
         return out;
     }, nullptr);
 }
@@ -805,14 +807,9 @@ lt_torrent_info* lt_torrent_info_from_file(const char* path)
 {
     if (path == nullptr) return nullptr;
     return guard([&]() -> lt_torrent_info* {
-        lt::error_code ec;
-        auto ti = std::make_shared<lt::torrent_info>(std::string(path), ec);
-        if (ec) {
-            set_error(ec);
-            return nullptr;
-        }
         auto* out = new lt_torrent_info();
-        out->ti = std::move(ti);
+        out->meta = lt::load_torrent_file(std::string(path));
+        out->ti = out->meta.ti;
         return out;
     }, nullptr);
 }
@@ -821,15 +818,10 @@ lt_torrent_info* lt_torrent_info_from_buffer(const uint8_t* data, size_t len)
 {
     if (data == nullptr) return nullptr;
     return guard([&]() -> lt_torrent_info* {
-        lt::error_code ec;
         lt::span<char const> buf(reinterpret_cast<char const*>(data), static_cast<long>(len));
-        auto ti = std::make_shared<lt::torrent_info>(buf, ec, lt::from_span);
-        if (ec) {
-            set_error(ec);
-            return nullptr;
-        }
         auto* out = new lt_torrent_info();
-        out->ti = std::move(ti);
+        out->meta = lt::load_torrent_buffer(buf);
+        out->ti = out->meta.ti;
         return out;
     }, nullptr);
 }
@@ -846,17 +838,17 @@ char* lt_torrent_info_name(const lt_torrent_info* ti)
 
 char* lt_torrent_info_comment(const lt_torrent_info* ti)
 {
-    return LT_TI_GUARD(ti, dup_string(ti->ti->comment()), nullptr);
+    return LT_TI_GUARD(ti, dup_string(ti->meta.comment), nullptr);
 }
 
 char* lt_torrent_info_creator(const lt_torrent_info* ti)
 {
-    return LT_TI_GUARD(ti, dup_string(ti->ti->creator()), nullptr);
+    return LT_TI_GUARD(ti, dup_string(ti->meta.created_by), nullptr);
 }
 
 int64_t lt_torrent_info_creation_date(const lt_torrent_info* ti)
 {
-    return LT_TI_GUARD(ti, static_cast<int64_t>(ti->ti->creation_date()), int64_t{0});
+    return LT_TI_GUARD(ti, static_cast<int64_t>(ti->meta.creation_date), int64_t{0});
 }
 
 int64_t lt_torrent_info_total_size(const lt_torrent_info* ti)
@@ -906,44 +898,44 @@ int lt_torrent_info_info_hash_v2(const lt_torrent_info* ti, uint8_t* out)
 
 int lt_torrent_info_num_files(const lt_torrent_info* ti)
 {
-    return LT_TI_GUARD(ti, ti->ti->files().num_files(), 0);
+    return LT_TI_GUARD(ti, ti->ti->layout().num_files(), 0);
 }
 
 char* lt_torrent_info_file_path(const lt_torrent_info* ti, int index)
 {
-    return LT_TI_GUARD(ti, dup_string(ti->ti->files().file_path(lt::file_index_t{index})), nullptr);
+    return LT_TI_GUARD(ti, dup_string(ti->ti->layout().file_path(lt::file_index_t{index})), nullptr);
 }
 
 char* lt_torrent_info_file_name(const lt_torrent_info* ti, int index)
 {
     return LT_TI_GUARD(ti,
-        dup_string(std::string(ti->ti->files().file_name(lt::file_index_t{index}))), nullptr);
+        dup_string(std::string(ti->ti->layout().file_name(lt::file_index_t{index}))), nullptr);
 }
 
 int64_t lt_torrent_info_file_size(const lt_torrent_info* ti, int index)
 {
     return LT_TI_GUARD(ti,
-        static_cast<int64_t>(ti->ti->files().file_size(lt::file_index_t{index})), int64_t{0});
+        static_cast<int64_t>(ti->ti->layout().file_size(lt::file_index_t{index})), int64_t{0});
 }
 
 int64_t lt_torrent_info_file_offset(const lt_torrent_info* ti, int index)
 {
     return LT_TI_GUARD(ti,
-        static_cast<int64_t>(ti->ti->files().file_offset(lt::file_index_t{index})), int64_t{0});
+        static_cast<int64_t>(ti->ti->layout().file_offset(lt::file_index_t{index})), int64_t{0});
 }
 
 int lt_torrent_info_num_trackers(const lt_torrent_info* ti)
 {
-    return LT_TI_GUARD(ti, static_cast<int>(ti->ti->trackers().size()), 0);
+    return LT_TI_GUARD(ti, static_cast<int>(ti->meta.trackers.size()), 0);
 }
 
 char* lt_torrent_info_tracker_url(const lt_torrent_info* ti, int index)
 {
     if (ti == nullptr || !ti->ti) return nullptr;
     return guard([&]() -> char* {
-        auto const& t = ti->ti->trackers();
+        auto const& t = ti->meta.trackers;
         if (index < 0 || index >= static_cast<int>(t.size())) return nullptr;
-        return dup_string(t[static_cast<size_t>(index)].url);
+        return dup_string(t[static_cast<size_t>(index)]);
     }, nullptr);
 }
 
@@ -951,30 +943,34 @@ int lt_torrent_info_tracker_tier(const lt_torrent_info* ti, int index)
 {
     if (ti == nullptr || !ti->ti) return 0;
     return guard([&] {
-        auto const& t = ti->ti->trackers();
-        if (index < 0 || index >= static_cast<int>(t.size())) return 0;
-        return static_cast<int>(t[static_cast<size_t>(index)].tier);
+        auto const& tiers = ti->meta.tracker_tiers;
+        if (index < 0 || index >= static_cast<int>(ti->meta.trackers.size())) return 0;
+        return index < static_cast<int>(tiers.size()) ? tiers[static_cast<size_t>(index)] : 0;
     }, 0);
 }
 
 int lt_torrent_info_num_web_seeds(const lt_torrent_info* ti)
 {
-    return LT_TI_GUARD(ti, static_cast<int>(ti->ti->web_seeds().size()), 0);
+    return LT_TI_GUARD(ti, static_cast<int>(ti->meta.url_seeds.size()), 0);
 }
 
 char* lt_torrent_info_web_seed_url(const lt_torrent_info* ti, int index)
 {
     if (ti == nullptr || !ti->ti) return nullptr;
     return guard([&]() -> char* {
-        auto const& w = ti->ti->web_seeds();
+        auto const& w = ti->meta.url_seeds;
         if (index < 0 || index >= static_cast<int>(w.size())) return nullptr;
-        return dup_string(w[static_cast<size_t>(index)].url);
+        return dup_string(w[static_cast<size_t>(index)]);
     }, nullptr);
 }
 
 char* lt_torrent_info_make_magnet(const lt_torrent_info* ti)
 {
-    return LT_TI_GUARD(ti, dup_string(lt::make_magnet_uri(*ti->ti)), nullptr);
+    return LT_TI_GUARD(ti, [&] {
+        lt::add_torrent_params p = ti->meta;
+        p.ti = ti->ti;
+        return dup_string(lt::make_magnet_uri(p));
+    }(), nullptr);
 }
 
 #undef LT_TI_GUARD
@@ -1020,9 +1016,12 @@ lt_torrent_info* lt_torrent_get_torrent_info(const lt_torrent* t)
         auto ti = t->handle.torrent_file();
         if (!ti) return nullptr;
         auto* out = new lt_torrent_info();
-        // torrent_file() hands back a shared_ptr<const torrent_info>; the shim
-        // stores a non-const pointer but never mutates it.
-        out->ti = std::const_pointer_cast<lt::torrent_info>(ti);
+        out->ti = std::move(ti);
+        for (auto const& entry : t->handle.trackers()) {
+            out->meta.trackers.push_back(entry.url);
+            out->meta.tracker_tiers.push_back(entry.tier);
+        }
+        for (auto const& url : t->handle.url_seeds()) out->meta.url_seeds.push_back(url);
         return out;
     }, nullptr);
 }
@@ -1030,7 +1029,18 @@ lt_torrent_info* lt_torrent_get_torrent_info(const lt_torrent* t)
 char* lt_torrent_make_magnet(const lt_torrent* t)
 {
     if (t == nullptr) return nullptr;
-    return guard([&] { return dup_string(lt::make_magnet_uri(t->handle)); }, nullptr);
+    return guard([&]() -> char* {
+        // libtorrent 2.1 makes a magnet only from add_torrent_params.
+        lt::add_torrent_params p;
+        p.info_hashes = t->handle.info_hashes();
+        p.name = t->handle.status(lt::torrent_handle::query_name).name;
+        for (auto const& entry : t->handle.trackers()) {
+            p.trackers.push_back(entry.url);
+            p.tracker_tiers.push_back(entry.tier);
+        }
+        for (auto const& url : t->handle.url_seeds()) p.url_seeds.push_back(url);
+        return dup_string(lt::make_magnet_uri(p));
+    }, nullptr);
 }
 
 void lt_torrent_pause(lt_torrent* t)
@@ -1429,7 +1439,7 @@ void fill_status_fields(lt::torrent_status const& s, int64_t* f)
     f[LT_ST_HAS_METADATA]            = s.has_metadata ? 1 : 0;
     f[LT_ST_HAS_INCOMING]            = s.has_incoming ? 1 : 0;
     f[LT_ST_MOVING_STORAGE]          = s.moving_storage ? 1 : 0;
-    f[LT_ST_NEED_SAVE_RESUME]        = s.need_save_resume ? 1 : 0;
+    f[LT_ST_NEED_SAVE_RESUME]        = s.need_save_resume_data ? 1 : 0;
     f[LT_ST_ANNOUNCING_TO_TRACKERS]  = s.announcing_to_trackers ? 1 : 0;
     f[LT_ST_ANNOUNCING_TO_LSD]       = s.announcing_to_lsd ? 1 : 0;
     f[LT_ST_ANNOUNCING_TO_DHT]       = s.announcing_to_dht ? 1 : 0;
@@ -1554,7 +1564,7 @@ int lt_peer_list_get_fields(const lt_peer_list* l, int index, int64_t* out, int 
         all[LT_PEER_NUM_PIECES]             = p.num_pieces;
         all[LT_PEER_DOWNLOAD_QUEUE_LENGTH]  = p.download_queue_length;
         all[LT_PEER_UPLOAD_QUEUE_LENGTH]    = p.upload_queue_length;
-        all[LT_PEER_PORT]                   = p.ip.port();
+        all[LT_PEER_PORT]                   = p.remote_endpoint().port();
 
         int const n = std::min(cap, static_cast<int>(LT_PEER_NUM_FIELDS));
         for (int i = 0; i < n; ++i) out[i] = all[i];
@@ -1566,7 +1576,7 @@ char* lt_peer_list_address(const lt_peer_list* l, int index)
 {
     if (l == nullptr || index < 0 || index >= static_cast<int>(l->peers.size())) return nullptr;
     return guard([&] {
-        return dup_string(address_to_string(l->peers[static_cast<size_t>(index)].ip.address()));
+        return dup_string(address_to_string(l->peers[static_cast<size_t>(index)].remote_endpoint().address()));
     }, nullptr);
 }
 
@@ -1703,10 +1713,14 @@ std::unique_ptr<lt_alert> capture(lt::alert const* a)
     if (auto const* ta = dynamic_cast<lt::torrent_alert const*>(a)) {
         rec->handle = ta->handle;
         rec->fields[LT_AL_HAS_TORRENT] = ta->handle.is_valid() ? 1 : 0;
-        rec->name = ta->torrent_name();
+        // libtorrent 2.1 dropped torrent_alert::torrent_name(); the name is
+        // the torrent's, read from its handle while it is still valid.
+        if (ta->handle.is_valid())
+            rec->name = ta->handle.status(lt::torrent_handle::query_name).name;
     }
     if (auto const* pa = dynamic_cast<lt::peer_alert const*>(a)) {
-        rec->endpoint = endpoint_to_string(pa->endpoint);
+        if (auto const* ep = std::get_if<lt::aux::noexcept_movable<lt::tcp::endpoint>>(&pa->ep))
+            rec->endpoint = endpoint_to_string(*ep);
     }
     if (auto const* tra = dynamic_cast<lt::tracker_alert const*>(a)) {
         rec->url = tra->tracker_url();

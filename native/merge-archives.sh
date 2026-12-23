@@ -31,7 +31,24 @@ for archive in "$@"; do
   archive="$(cd "$(dirname "$archive")" && pwd)/$(basename "$archive")"
   i=$((i + 1))
   mkdir -p "$WORK/$i"
-  ( cd "$WORK/$i" && "$AR" x "$archive" )
+  if [[ -z "$("$AR" t "$archive" | sort | uniq -d)" ]]; then
+    ( cd "$WORK/$i" && "$AR" x "$archive" )
+  else
+    # One archive can hold two members with the same name -- libdatachannel has
+    # src/channel.cpp and src/impl/channel.cpp, among others -- and a plain
+    # `ar x` keeps only the last. Extract each occurrence by its count (GNU ar's
+    # N modifier) under a name of its own.
+    (
+      cd "$WORK/$i"
+      declare -A seen=()
+      while IFS= read -r member; do
+        n=$(( ${seen[$member]:-0} + 1 ))
+        seen[$member]=$n
+        "$AR" xN "$n" "$archive" "$member"
+        mv "$member" "$n-$member"
+      done < <("$AR" t "$archive")
+    )
+  fi
 done
 
 rm -f "$OUT"

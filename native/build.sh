@@ -98,7 +98,16 @@ SHIM_A="$(find "$BUILD_DIR" -name 'libtorrent_c.a' | head -1)"
 
 # cinterop links exactly one archive per `staticLibraries` entry, so OpenSSL has
 # to be folded in here rather than carried as a separate dependency.
-bash ./merge-archives.sh "$OUT_DIR/libtorrent_kmp.a" "$SHIM_A" "$LT_A" "${OPENSSL_LIBS[@]}"
+# WebTorrent (libtorrent >= 2.1) links libdatachannel and the ICE and SCTP
+# libraries under it. Kotlin/Native links this one archive, so they go in too.
+RTC_LIBS=()
+for name in libdatachannel-static.a libjuice-static.a libusrsctp.a; do
+  found="$(find "$BUILD_DIR" -name "$name" | head -1)"
+  [[ -n "$found" ]] || { echo "$name not found in $BUILD_DIR: libtorrent was built without WebTorrent"; exit 1; }
+  RTC_LIBS+=("$found")
+done
+
+bash ./merge-archives.sh "$OUT_DIR/libtorrent_kmp.a" "$SHIM_A" "$LT_A" "${RTC_LIBS[@]}" "${OPENSSL_LIBS[@]}"
 
 if [[ -n "$JNI_LIB" ]]; then
   JNI_BUILT="$(find "$BUILD_DIR" -name "$JNI_LIB" | head -1)"
