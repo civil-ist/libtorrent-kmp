@@ -18,10 +18,28 @@ val androidAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
 /** iOS slices; only buildable on macOS. */
 val iosVariants = listOf("ios", "iosSimulatorArm64", "iosX64")
 
-val hostTarget: String = when {
+/**
+ * The host's native target, or null on a host the scripts cannot run on (Windows).
+ *
+ * Null rather than an error: a project that includes this build is configured on
+ * every machine that opens it, including ones that only package for another
+ * platform. There every native task is skipped with a warning, and `:library`
+ * says which native libraries its artifacts lack, as it does for a missing NDK.
+ */
+val hostTarget: String? = when {
     currentOs.isLinux -> "linux"
     currentOs.isMacOsX -> "darwin"
-    else -> error("libtorrent-kmp can only be built on Linux or macOS, not $currentOs")
+    else -> null
+}
+
+/** Skips this task, with a warning, on a host the shell scripts cannot run on. */
+fun Task.onlyOnScriptHosts() {
+    val supported = hostTarget != null
+    val host = currentOs.toString()
+    onlyIf { task ->
+        if (!supported) task.logger.warn("Skipping ${task.name}: libtorrent-kmp's native build runs only on Linux or macOS, not $host.")
+        supported
+    }
 }
 
 /**
@@ -63,6 +81,7 @@ val fetchBoost by tasks.registering(Exec::class) {
         inputs.property("env.$name", System.getenv(name) ?: "")
     }
     outputs.dir(layout.projectDirectory.dir("deps"))
+    onlyOnScriptHosts()
     workingDir = projectDir
     commandLine(bash, "fetch-boost.sh")
 }
@@ -99,10 +118,11 @@ val buildHost by tasks.registering(Exec::class) {
     )
     inputs.dir(projectDir.resolve("c"))
     nativeSourceInputs()
-    outputs.dir(projectDir.resolve("build/$hostTarget"))
+    outputs.dir(projectDir.resolve("build/${hostTarget ?: "unsupported-host"}"))
+    onlyOnScriptHosts()
 
     workingDir = projectDir
-    environment("TARGET", hostTarget)
+    environment("TARGET", hostTarget ?: "")
     commandLine(bash, "build.sh")
 }
 
@@ -167,6 +187,7 @@ androidAbis.forEach { abi ->
         val ndk = findNdk()
         inputs.property("env.ANDROID_NDK", ndk?.absolutePath ?: "")
         val abiName = abi
+        onlyOnScriptHosts()
         onlyIf { task ->
             if (ndk == null) {
                 task.logger.warn(

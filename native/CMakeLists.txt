@@ -104,6 +104,16 @@ if(LTKMP_USE_OPENSSL)
 	set(OPENSSL_SSL_LIBRARY "${LTKMP_OPENSSL_ROOT}/lib/libssl.a" CACHE FILEPATH "" FORCE)
 	list(APPEND CMAKE_FIND_ROOT_PATH "${LTKMP_OPENSSL_ROOT}")
 
+	# FindOpenSSL still runs pkg_check_modules(openssl) even with the paths above,
+	# and for static libraries it links whatever the .pc file's Libs.private lists.
+	# Left to the host's pkg-config, that is the *host* OpenSSL's dependencies --
+	# Ubuntu's names -l:libjitterentropy.a and -lzstd -- which an Android or iOS
+	# link cannot find. Only the .pc files of the OpenSSL built for this target
+	# are visible from here on.
+	set(ENV{PKG_CONFIG_LIBDIR} "${LTKMP_OPENSSL_ROOT}/lib/pkgconfig")
+	set(ENV{PKG_CONFIG_PATH} "")
+	set(ENV{PKG_CONFIG_SYSROOT_DIR} "")
+
 	set(CMAKE_DISABLE_FIND_PACKAGE_GnuTLS ON CACHE BOOL "" FORCE)
 	set(CMAKE_DISABLE_FIND_PACKAGE_LibGcrypt ON CACHE BOOL "" FORCE)
 	message(STATUS "libtorrent-kmp: OpenSSL from ${LTKMP_OPENSSL_ROOT}")
